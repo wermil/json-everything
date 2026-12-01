@@ -18,8 +18,7 @@
     <RepositoryUrl>https://github.com/json-everything/json-everything</RepositoryUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
-    <PackageLicenseFile>OSMFEULA.txt</PackageLicenseFile>
-    <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <!--
@@ -29,7 +28,6 @@
   <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(IncludeSharedPackageFiles)' != 'false'">
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="$(MSBuildThisFileDirectory)..\Resources\json-logo-256.png" Pack="true" PackagePath="\" Condition="'$(PackageIcon)' == 'json-logo-256.png'" />
-    <None Include="$(MSBuildThisFileDirectory)..\OSMFEULA.txt" Pack="true" PackagePath="OSMFEULA.txt" />
   </ItemGroup>
 
   <Target Name="CopyDocumentationXml" AfterTargets="PostBuildEvent" Condition="'$(IsPackable)' != 'false' and '$(DocumentationFile)' != ''">

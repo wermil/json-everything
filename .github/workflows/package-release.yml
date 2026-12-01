@@ -1,0 +1,164 @@
+name: Package Release
+
+# Builds JsonSchema.Net, JsonPointer.Net and Json.More.Net from source on master
+# and publishes them as a GitHub Release of this fork.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: package-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore JSON Schema Test Suite
+        run: git submodule update --init ref-repos/JSON-Schema-Test-Suite
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+            11.0.x
+      - name: Build
+        run: |
+          dotnet build src/JsonSchema/JsonSchema.csproj -c Release -p:ResourceLanguage=base
+          for project in Json.More.Tests JsonPointer.Tests JsonSchema.Tests; do
+            dotnet build "tests/$project/$project.csproj" -c Release -p:ResourceLanguage=base
+          done
+      - name: Test
+        run: |
+          dotnet test tests/Json.More.Tests/Json.More.Tests.csproj -c Release --no-build
+          dotnet test tests/JsonPointer.Tests/JsonPointer.Tests.csproj -c Release --no-build
+          dotnet test tests/JsonSchema.Tests/JsonSchema.Tests.csproj -c Release --no-build --filter "FullyQualifiedName!~Json.Schema.Tests.Suite.Validation.Test"
+      # Without the submodule, Json.Schema.Tests.Suite.Validation.Test has no cases, so this step fails on zero tests.
+      - name: Test JSON Schema Test Suite
+        run: dotnet test tests/JsonSchema.Tests/JsonSchema.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Json.Schema.Tests.Suite.Validation.Test" -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Pack
+        run: |
+          for project in Json.More JsonPointer JsonSchema; do
+            dotnet pack "src/$project/$project.csproj" -c Release --no-build -o dist -p:ResourceLanguage=base
+          done
+      - name: Check packages
+        run: |
+          expected=$(for project in Json.More JsonPointer JsonSchema; do
+            id=$(dotnet msbuild "src/$project/$project.csproj" -getProperty:PackageId -p:ResourceLanguage=base)
+            version=$(dotnet msbuild "src/$project/$project.csproj" -getProperty:Version -p:ResourceLanguage=base)
+            echo "$id.$version.nupkg"
+          done | sort)
+          actual=$(cd dist && ls *.nupkg | sort)
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::Expected packages: $expected; found: $actual"
+            exit 1
+          fi
+          for package in dist/*.nupkg; do
+            if ! unzip -Z1 "$package" | grep -qE '^lib/net10\.0/[^/]+\.dll$'; then
+              echo "::error::$package has no lib/net10.0/*.dll"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            dist/*.nupkg
+            LICENSE
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        working-directory: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: release
+      - name: Write release notes
+        id: notes
+        shell: python3 {0}
+        run: |
+          import os, pathlib, zipfile
+          import xml.etree.ElementTree as ET
+
+          ids = ["JsonSchema.Net", "JsonPointer.Net", "Json.More.Net"]
+          packages = {}
+          for path in pathlib.Path("dist").glob("*.nupkg"):
+              with zipfile.ZipFile(path) as z:
+                  nuspec = next(n for n in z.namelist() if "/" not in n and n.endswith(".nuspec"))
+                  metadata = ET.fromstring(z.read(nuspec)).find("{*}metadata")
+              dependencies = []
+              for group in metadata.iterfind("{*}dependencies/{*}group"):
+                  if group.get("targetFramework") == "net10.0":
+                      dependencies = [f"{d.get('id')} (>= {d.get('version')})" for d in group.iterfind("{*}dependency")]
+              packages[metadata.findtext("{*}id")] = (metadata.findtext("{*}version"), dependencies)
+          if sorted(packages) != sorted(ids):
+              raise SystemExit(f"Unexpected packages: {sorted(packages)}")
+
+          sha = os.environ["GITHUB_SHA"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          repo_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}"
+          run_id = os.environ["GITHUB_RUN_ID"]
+          schema_version = packages["JsonSchema.Net"][0]
+          lines = [
+              f"Built from source at commit [`{sha}`]({repo_url}/commit/{sha}) by [workflow run {run_id}]({repo_url}/actions/runs/{run_id}).",
+              "",
+              "| Package | Version | `net10.0` dependencies |",
+              "| --- | --- | --- |",
+          ]
+          for package_id in ids:
+              version, dependencies = packages[package_id]
+              lines.append(f"| {package_id} | {version} | {', '.join(dependencies) or 'none'} |")
+          lines += [
+              "",
+              "These binaries are compiled from source and licensed under the MIT license (`LICENSE`). "
+              "Under section 4 of `OSMFEULA.txt`, self-compiled binaries are outside that agreement, so it does not apply to them.",
+              "",
+              "`SHA256SUMS.txt` holds the SHA-256 hash of each package. "
+              f"Verify the provenance of a package with `gh attestation verify <package> --repo {repo}`.",
+          ]
+          pathlib.Path("notes.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"tag=kat-packages-{schema_version}-{sha[:7]}\n")
+              output.write(f"title=JsonSchema.Net {schema_version} packages ({sha[:7]})\n")
+      - name: Check that the tag is new
+        env:
+          TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          count=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq "[.[] | select(.ref == \"refs/tags/$TAG\")] | length")
+          if [ "$count" != 0 ]; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/dist/*.nupkg
+      - name: Write SHA256SUMS.txt
+        run: cd dist && sha256sum *.nupkg > ../SHA256SUMS.txt
+      - name: Create release
+        env:
+          TAG: ${{ steps.notes.outputs.tag }}
+          TITLE: ${{ steps.notes.outputs.title }}
+        run: gh release create "$TAG" dist/*.nupkg SHA256SUMS.txt LICENSE --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md
