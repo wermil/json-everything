@@ -55,7 +55,7 @@ To address this, the test output has been disabled, but it can be re-enabled loc
 
 Whie I do have an `.editorconfig` that most editors should respect, please feel free to add any code contributions using your own coding style.  Trying to conform to someone else's style can be a headache and confusing, and I prefer working code over pretty code.  I find it's easier for contributors if I make my own style adjustments after a contribution rather than forcing conformance to my preferences.
 
-Deployments to Nuget and [json-everything.net](https://json-everything.net) occur automatically upon merging with `master`, so I usually create a secondary branch where I can first make any adjustments, including updating package versions and release notes.
+This fork publishes nothing to Nuget or [json-everything.net](https://json-everything.net). Pushes and pull requests to `master` only run the `Build & Test` workflow (`.github/workflows/dotnet-core.yml`), which builds and tests _JsonSchema.Net_, _JsonPointer.Net_ and _Json.More.Net_ in the Release configuration.
 
 For these reasons, you can expect your PRs to be retargeted to a branch other than `master`.
 

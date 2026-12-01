@@ -1,102 +1,72 @@
 name: Build & Test
 
+# Builds and tests JsonSchema.Net, JsonPointer.Net and Json.More.Net.
 on:
   push:
     branches: [ master ]
     paths:
-      - 'src/Json*/**/*'
-      - 'src/Yaml2JsonNode*/**/*'
+      - 'src/Json.More/**'
+      - 'src/JsonPointer/**'
+      - 'src/JsonSchema/**'
       - 'src/Directory.Build.props'
-      - 'tests/**/*'
-      - 'ref-repos/**/*'
+      - 'tests/Json.More.Tests/**'
+      - 'tests/JsonPointer.Tests/**'
+      - 'tests/JsonSchema.Tests/**'
+      - 'tests/TestHelpers/**'
+      - 'tests/Directory.Build.props'
+      - 'Meta-Schemas/**'
+      - 'json-everything.snk'
+      - 'ref-repos/JSON-Schema-Test-Suite'
       - '.github/workflows/dotnet-core.yml'
   pull_request:
+    branches: [ master ]
     paths:
-      - 'src/Json*/**/*'
-      - 'src/Yaml2JsonNode*/**/*'
+      - 'src/Json.More/**'
+      - 'src/JsonPointer/**'
+      - 'src/JsonSchema/**'
       - 'src/Directory.Build.props'
-      - 'tests/**/*'
-      - 'ref-repos/**/*'
+      - 'tests/Json.More.Tests/**'
+      - 'tests/JsonPointer.Tests/**'
+      - 'tests/JsonSchema.Tests/**'
+      - 'tests/TestHelpers/**'
+      - 'tests/Directory.Build.props'
+      - 'Meta-Schemas/**'
+      - 'json-everything.snk'
+      - 'ref-repos/JSON-Schema-Test-Suite'
       - '.github/workflows/dotnet-core.yml'
   workflow_dispatch:
 
-# Pull requests from forks only ever get a read-only token here.  Anything that needs to write
-# back to the PR (test results, comments) happens in test-results.yml via workflow_run.
 permissions:
   contents: read
 
 jobs:
-  event-file:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Upload Event File
-        uses: actions/upload-artifact@v4
-        with:
-          name: Event File
-          path: ${{ github.event_path }}
-
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: restore submodules
-        run: git submodule update --init
-      - name: Setup .NET Core
-        uses: actions/setup-dotnet@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore JSON Schema Test Suite
+        run: git submodule update --init ref-repos/JSON-Schema-Test-Suite
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             8.0.x
             9.0.x
             10.0.x
             11.0.x
-      - name: Install dependencies
-        run: dotnet restore
       - name: Build
-        run: dotnet build --configuration Release --no-restore
-      - name: Test
-        run: dotnet test --no-restore --verbosity normal --logger:"trx;LogFileName=test-results.trx"
-      - name: Upload Unit Test Results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Unit Test Results
-          path: '**/*/test-results.trx'
-      - name: Upload Packages for Inspection
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Packages
-          path: '**/*/*.nupkg'
-
-  test-badge:
-    runs-on: ubuntu-latest
-    needs: build
-    if: success() || failure()
-    steps:
-      - name: Extract Branch Name
-        run: echo "BRANCH=${GITHUB_REF##*/}" >> $GITHUB_ENV
-      - name: Download Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: Get badge details
         run: |
-          find . -name test-results.trx -exec cat '{}' >> all-results.xml \;
-          echo "FAIL_COUNT=`grep -Pio '(?<=failed=")\d+' all-results.xml | awk '{ SUM += $1} END { print SUM }'`" >> $GITHUB_ENV
-          echo "PASS_COUNT=`grep -Pio '(?<=passed=")\d+' all-results.xml | awk '{ SUM += $1} END { print SUM }'`" >> $GITHUB_ENV
-          if [[ $FAIL_COUNT -eq 0 ]]
-          then
-            echo "BUILD_STATUS=success" >> $GITHUB_ENV
-          else
-            echo "BUILD_STATUS=critical" >> $GITHUB_ENV
-          fi
-      - name: Create test results badge
-        if: env.BRANCH == 'master'
-        uses: schneegans/dynamic-badges-action@v1.0.0
-        with:
-          auth: ${{ secrets.TEST_BADGE_KEY }}
-          gistID: 28607f2d276032f4d9a7f2c807e44df7
-          filename: test-results-badge.json
-          label: tests
-          message: ${{ format('{0} passing | {1} failing', env.PASS_COUNT, env.FAIL_COUNT) }}
-          color: ${{ env.BUILD_STATUS }}
+          dotnet build src/JsonSchema/JsonSchema.csproj -c Release
+          for project in Json.More.Tests JsonPointer.Tests JsonSchema.Tests; do
+            dotnet build "tests/$project/$project.csproj" -c Release
+          done
+      - name: Test
+        run: |
+          dotnet test tests/Json.More.Tests/Json.More.Tests.csproj -c Release --no-build
+          dotnet test tests/JsonPointer.Tests/JsonPointer.Tests.csproj -c Release --no-build
+          dotnet test tests/JsonSchema.Tests/JsonSchema.Tests.csproj -c Release --no-build --filter "FullyQualifiedName!~Json.Schema.Tests.Suite.Validation.Test"
+      # Without the submodule, Json.Schema.Tests.Suite.Validation.Test has no cases, so this step fails on zero tests.
+      - name: Test JSON Schema Test Suite
+        run: dotnet test tests/JsonSchema.Tests/JsonSchema.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~Json.Schema.Tests.Suite.Validation.Test" -- RunConfiguration.TreatNoTestsAsError=true
